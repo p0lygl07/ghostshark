@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ghost Shark v2.5 - Sovereign Analyzer</title>
+    <style>
+        :root {
+            --bg-dark: #1e1e1e;
+            --bg-panel: #252526;
+            --bg-header: #333333;
+            --accent: #005a9c;
+            --danger: #d32f2f;
+            --text-main: #cccccc;
+            --text-light: #ffffff;
+            --border-color: #3e3e42;
+        }
+
+        body { font-family: 'Segoe UI', Tahoma, sans-serif; background-color: var(--bg-dark); color: var(--text-main); margin: 0; display: flex; flex-direction: column; height: 100vh; }
+        .top-bar { background-color: var(--accent); padding: 10px 20px; color: var(--text-light); font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        .controls { display: flex; gap: 10px; }
+        
+        input[type="text"] { padding: 6px; border-radius: 3px; border: none; width: 250px; background: #fff; color: #000; }
+        button { border: none; padding: 6px 15px; cursor: pointer; font-weight: bold; border-radius: 3px; color: white; }
+        
+        .btn-start { background-color: #28a745; }
+        .btn-start:hover { background-color: #218838; }
+        .btn-stop { background-color: var(--danger); }
+        .btn-stop:hover { background-color: #b71c1c; }
+        button:disabled { background-color: #555; cursor: not-allowed; }
+
+        .pane-top { flex: 1; overflow-y: auto; border-bottom: 2px solid var(--border-color); }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th { background-color: var(--bg-header); color: var(--text-light); text-align: left; padding: 8px; position: sticky; top: 0; }
+        td { padding: 4px 8px; border-bottom: 1px solid #2d2d2d; font-family: monospace; cursor: pointer; }
+        tr:hover td { background-color: #404040; }
+        tr.selected td { background-color: var(--accent); color: var(--text-light); }
+
+        /* Split the bottom into two equal columns */
+        .bottom-container { flex: 1; display: flex; background-color: var(--bg-panel); overflow: hidden; }
+        .split-pane { flex: 1; padding: 15px; overflow-y: auto; font-family: monospace; font-size: 13px; white-space: pre-wrap; color: #d4d4d4; }
+        .pane-left { border-right: 2px solid var(--border-color); }
+        
+        /* Hex Dump Formatting */
+        .hex-offset { color: #569cd6; } /* Blue */
+        .hex-ascii { color: #ce9178; }  /* Orange/Brown */
+        .header-title { background: var(--bg-header); color: var(--text-light); padding: 5px; margin-top: 0; font-weight: bold; position: sticky; top: -15px; }
+
+    </style>
+</head>
+<body>
+
+    <div class="top-bar">
+        <div>🦈 Ghost Shark v2.5</div>
+        <div class="controls">
+            <input type="text" id="bpfFilter" placeholder="Capture Filter (e.g., tcp port 80)">
+            <button class="btn-start" id="startBtn" onclick="startCapture()">▶ Start</button>
+            <button class="btn-stop" id="stopBtn" onclick="stopCapture()" disabled>⏹ Stop</button>
+        </div>
+    </div>
+
+    <div class="pane-top" id="tableContainer">
+        <table id="packetTable">
+            <thead>
+                <tr>
+                    <th>Time</th>
+                    <th>Source</th>
+                    <th>Destination</th>
+                    <th>Protocols</th>
+                    <th>Info Length</th>
+                </tr>
+            </thead>
+            <tbody id="tableBody">
+                <tr><td colspan="5" style="text-align: center; padding: 20px;">System Idle. Awaiting Ignition.</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="bottom-container">
+        <div class="split-pane pane-left">
+            <div class="header-title">Protocol Tree (Logic)</div>
+            <div id="jsonView">Select a packet...</div>
+        </div>
+        
+        <div class="split-pane">
+            <div class="header-title">Raw Substrate (Hex Dump)</div>
+            <div id="hexView">Select a packet...</div>
+        </div>
+    </div>
+
+    <script>
+        let eventSource = null;
+
+        async function startCapture() {
+            const filter = document.getElementById('bpfFilter').value;
+            const tbody = document.getElementById('tableBody');
+            
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('stopBtn').disabled = false;
+            tbody.innerHTML = "";
+            document.getElementById('jsonView').innerText = "Capturing...";
+            document.getElementById('hexView').innerText = "Capturing...";
+
+            await fetch('/api/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filter: filter })
+            });
+
+            eventSource = new EventSource('/api/stream');
+            
+            eventSource.onmessage = function(event) {
+                const packet = JSON.parse(event.data);
+                appendPacketToTable(packet);
+            };
+        }
+
+        async function stopCapture() {
+            if (eventSource) eventSource.close();
+            await fetch('/api/stop', { method: 'POST' });
+            
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+            document.getElementById('jsonView').innerText = "Stopped.";
+            document.getElementById('hexView').innerText = "Stopped.";
+        }
+
+        function appendPacketToTable(packet) {
+            const layers = packet.layers;
+            const tbody = document.getElementById('tableBody');
+            
+            const time = layers.frame ? layers.frame["frame_frame_time_epoch"] : "?";
+            const src = layers.ip ? layers.ip["ip_ip_src"] : (layers.ipv6 ? layers.ipv6["ipv6_ipv6_src"] : "N/A");
+            const dst = layers.ip ? layers.ip["ip_ip_dst"] : (layers.ipv6 ? layers.ipv6["ipv6_ipv6_dst"] : "N/A");
+            const proto = layers.frame ? layers.frame["frame_frame_protocols"] : "?";
+            const len = layers.frame ? layers.frame["frame_frame_len"] : "?";
+
+            const tr = document.createElement('tr');
+            tr.innerHTML = `<td>${time}</td><td>${src}</td><td>${dst}</td><td>${proto}</td><td>${len} bytes</td>`;
+            
+            tr.onclick = function() {
+                document.querySelectorAll('#packetTable tr').forEach(row => row.classList.remove('selected'));
+                tr.classList.add('selected');
+                
+                // Update Left Pane (JSON Logic)
+                document.getElementById('jsonView').innerText = JSON.stringify(layers, null, 4);
+                
+                // Update Right Pane (Hex Substrate)
+                // tshark outputs raw data in frame_raw. It might be an array or string.
+                let rawHex = layers.frame_raw || layers.frame_frame_raw || "";
+                if (Array.isArray(rawHex)) rawHex = rawHex[0];
+                
+                document.getElementById('hexView').innerHTML = generateHexDump(rawHex);
+            };
+
+            tbody.appendChild(tr);
+
+            const container = document.getElementById('tableContainer');
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // The Substrate Translator
+        function generateHexDump(hexString) {
+            if (!hexString) return "No raw substrate data found. Ensure '-x' is in Python cmd.";
+            
+            let output = "";
+            // Loop through the string, grabbing 32 characters (16 bytes) at a time
+            for (let i = 0; i < hexString.length; i += 32) {
+                let chunk = hexString.substring(i, i + 32);
+                
+                // 1. Calculate Hex Offset (left column)
+                let offset = (i / 2).toString(16).padStart(4, '0');
+                
+                // 2. Format the Hex Bytes and ASCII equivalent
+                let hexFormatted = "";
+                let asciiFormatted = "";
+                
+                for (let j = 0; j < chunk.length; j += 2) {
+                    let byteHex = chunk.substring(j, j + 2);
+                    hexFormatted += byteHex + " ";
+                    
+                    let byteInt = parseInt(byteHex, 16);
+                    // Printable ASCII range is roughly 32 to 126
+                    if (byteInt >= 32 && byteInt <= 126) {
+                        asciiFormatted += String.fromCharCode(byteInt);
+                    } else {
+                        asciiFormatted += ".";
+                    }
+                }
+                
+                // Pad the hex string if it's the last incomplete row
+                hexFormatted = hexFormatted.padEnd(48, " ");
+                
+                // Escape HTML so it renders correctly
+                asciiFormatted = asciiFormatted.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                
+                // Append the row
+                output += `<span class="hex-offset">${offset}</span>   ${hexFormatted}   <span class="hex-ascii">${asciiFormatted}</span>\n`;
+            }
+            return output;
+        }
+    </script>
+</body>
+</html>
